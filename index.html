@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Meme-Duell</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#2b2fd6;color:#fff;font:16px/1.4 system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:16px}
+h1{font:clamp(40px,11vw,76px) Impact,"Arial Narrow",sans-serif;margin:8px 0;-webkit-text-stroke:2px #000;text-shadow:5px 5px 0 #000}
+.card{background:#fff;color:#111;border:3px solid #000;box-shadow:6px 6px 0 #000;padding:14px;margin:14px 0}
+button,input,.file{font:inherit;padding:9px 12px;border:2px solid #000;background:#fff;color:#000;margin:4px 2px;max-width:100%}
+button,.file{background:#ffe23f;font-weight:700;cursor:pointer;display:inline-block}
+button.on{background:#000;color:#ffe23f}
+.meme{position:relative;container-type:inline-size;border:3px solid #000;background:#000;overflow:hidden}
+.meme img{display:block;width:100%;pointer-events:none}
+.box{position:absolute;transform:translate(-50%,-50%);font-family:Impact,"Arial Narrow",sans-serif;color:#fff;text-align:center;text-transform:uppercase;white-space:pre-wrap;width:max-content;max-width:95%;line-height:1.1;text-shadow:-2px -2px 0 #000,2px -2px 0 #000,-2px 2px 0 #000,2px 2px 0 #000;user-select:none}
+.edit .box{cursor:move;touch-action:none}
+.edit .box.on{outline:2px dashed #ffe23f}
+button,input,.file{min-height:46px;touch-action:manipulation;border-radius:0}
+.box{-webkit-user-select:none;-webkit-touch-callout:none;padding:6px}
+</style>
+<main><h1>MEME-DUELL</h1><div id="app"></div></main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=s=>document.querySelector(s),app=$('#app'),room=location.hash.slice(1);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+let peer,host,conn,me,S,imgs={},conns={},G,view='',draft,sel=0,sent,votes={},timer,end=0;
+
+app.innerHTML=`<div class="card"><p>${room?'Du wurdest eingeladen.':'Erstelle einen Raum und lade Freunde per Link ein.'}</p><input id="name" placeholder="Dein Name" maxlength="16"><button id="go">${room?'Beitreten':'Raum erstellen'}</button><p id="msg"></p></div>`;
+$('#go').onclick=()=>{
+ const name=$('#name').value.trim()||'Spieler';
+ AC=new (window.AudioContext||window.webkitAudioContext)();
+ $('#go').disabled=true;$('#msg').textContent='Verbinde …';
+ peer=new Peer();
+ peer.on('error',e=>{if(S&&['network','peer-unavailable','disconnected'].includes(e.type))return;alert('Verbindung fehlgeschlagen ('+e.type+'). Läuft der Raum noch? Seite neu laden.')});
+ peer.on('disconnected',()=>setTimeout(()=>peer.destroyed||peer.reconnect(),1000));
+ peer.once('open',id=>{
+  me=id;
+  navigator.wakeLock?.request('screen').catch(()=>{});
+  if(!room){
+   host=true;history.replaceState(0,'','#'+id);
+   G={gone:{},phase:'lobby',round:0,rounds:3,secs:90,players:{}};
+   starter();handle(id,{t:'join',name});
+   peer.on('connection',c=>{
+    c.on('data',m=>{if(m.t==='join'){conns[c.peer]=c;for(const i in imgs)c.send({t:'img',id:i,src:imgs[i]})}handle(c.peer,m)});
+    c.on('close',()=>{
+     if(conns[c.peer]!==c)return;
+     const p=G.players[c.peer];if(p)G.gone[c.peer]=p;
+     delete conns[c.peer];delete G.players[c.peer];check();push();
+    });
+   });
+  }else{
+   const link=()=>{
+    const c=conn=peer.connect(room,{reliable:true});
+    c.on('open',()=>send({t:'join',name}));
+    c.on('data',recv);
+    c.on('close',()=>setTimeout(()=>{if(conn===c)link()},2000));
+   };
+   link();
+   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!conn.open){conn.close();link()}});
+  }
+ });
+};
+let AC,mute=false,meta={};
+function tone(f,d=.12,t=0,type='square',to=f){
+ if(!AC||mute)return;
+ const o=AC.createOscillator(),g=AC.createGain(),n=AC.currentTime+t;
+ o.type=type;o.frequency.setValueAtTime(f,n);o.frequency.exponentialRampToValueAtTime(to,n+d);
+ g.gain.setValueAtTime(.12,n);g.gain.exponentialRampToValueAtTime(.001,n+d);
+ o.connect(g).connect(AC.destination);o.start(n);o.stop(n+d);
+}
+const sfx={
+ click:()=>tone(500,.07,0,'square',900),
+ round:()=>[392,523,659,784].forEach((f,i)=>tone(f,.14,i*.1)),
+ boing:()=>tone(160,.45,0,'sine',700),
+ horn:()=>[0,.18,.36].forEach((t,i)=>[466,470,587].forEach(f=>tone(f,i<2?.13:.6,t,'sawtooth'))),
+ sad:()=>[311,293,277,247].forEach((f,i)=>tone(f,i<3?.25:.7,i*.27,'sawtooth',i<3?f:180)),
+ tick:()=>tone(1200,.05)
+};
+document.addEventListener('click',e=>{if(e.target.closest('button,.file'))sfx.click()});
+const mb=document.createElement('button');mb.textContent='Ton aus';
+mb.onclick=()=>{mute=!mute;mb.textContent=mute?'Ton an':'Ton aus'};$('main').append(mb);
+
+const PACKS={top:'Top 30 gerade',alle:'Alle aktuellen Vorlagen',react:'Reaktionen',drama:'Drama & Entscheidungen',tier:'Tiere',spicy:'Spicy (freche Texte)',own:'Eigene Bilder'};
+const RX={react:/face|guy|man|kid|girl|reaction|laugh|cry|think|shock|smil|star/i,drama:/drake|button|boyfriend|exit|choice|panik|argu|fight|slap|scroll|uno|train|balloon|change my mind/i,tier:/cat|dog|doge|cheems|monkey|frog|bird|horse|penguin|seal|bear|spider/i,spicy:/boyfriend|drake|bed|sleep|button|yell|cat|kiss|hotline|exit|sweat|hide|look/i};
+const SPICY=['Ich, nachdem ich „nur ein Drink“ gesagt habe','Wenn der Ex um 3 Uhr schreibt','POV: Der Suchverlauf wird geteilt','Mein Körper: Schlaf. Ich: Situationship','Wenn die Mutter ins Zimmer platzt','Er sagt, er ist nicht wie die anderen','Dating-App vs. Realität','Wenn das Sexting an die Familiengruppe geht'];
+const pick=a=>a[Math.random()*a.length|0];
+function pool(){
+ const k=Object.keys(imgs).filter(id=>G.packs.some(p=>{
+  const m=meta[id];
+  if(p==='own')return m.own;
+  if(m.own)return false;
+  return p==='alle'||(p==='top'?m.rank<30:RX[p].test(m.name));
+ }));
+ return k.length?k:Object.keys(imgs);
+}
+
+const send=m=>host?handle(me,m):conn.send(m);
+function all(m){Object.values(conns).forEach(c=>c.send(m));recv(m)}
+function push(){all({t:'state',s:{...G,left:Math.max(0,Math.round((end-Date.now())/1000))}})}
+function addImg(src,by,info={own:true}){const id='i'+Object.keys(imgs).length;meta[id]=info;all({t:'img',id,src,by})}
+
+async function starter(){
+ G.packs=['top'];G.status='Lade aktuelle Memes …';
+ try{
+  const j=await(await fetch('https://api.imgflip.com/get_memes')).json();
+  j.data.memes.forEach((m,rank)=>addImg(m.url,null,{name:m.name,rank}));
+  G.status='';
+ }catch{G.status='Memes konnten nicht geladen werden. Lade eigene Bilder hoch.';G.packs=['own']}
+ push();
+}
+function handle(id,m){
+ const p=G.players[id];
+ if(m.t==='join'){G.players[id]=G.players[id]||G.gone[id]||{name:String(m.name).slice(0,16),score:0};delete G.gone[id]}
+ else if(!p)return;
+ else if(m.t==='img'){if(String(m.src).startsWith('data:image/'))addImg(m.src,id)}
+ else if(m.t==='sub'&&G.phase==='edit'&&m.round===G.round){p.sub=m.sub;p.done=true}
+ else if(m.t==='vote'&&G.phase==='vote'&&m.cur===G.cur&&!p.done&&G.queue[G.cur].id!==id){
+  p.done=true;
+  const a=G.players[G.queue[G.cur].id];if(a&&[0,1,3].includes(m.v))a.score+=m.v;
+ }
+ check();push();
+}
+function phase(ph,secs){
+ G.phase=ph;clearTimeout(timer);
+ Object.values(G.players).forEach(p=>p.done=false);
+ end=Date.now()+secs*1000;
+ if(secs)timer=setTimeout(()=>{next();push()},(secs+3)*1000);
+}
+function next(){
+ if(G.phase==='edit'){
+  G.queue=Object.entries(G.players).filter(([,p])=>p.sub).map(([id,p])=>({id,name:p.name,sub:p.sub})).sort(()=>Math.random()-.5);
+  G.cur=-1;show();
+ }else if(G.phase==='vote')show();
+}
+function show(){
+ G.cur++;
+ const q=G.queue[G.cur];if(!q)return phase('result',0);
+ phase('vote',20);if(G.players[q.id])G.players[q.id].done=true;
+}
+function check(){const p=Object.values(G.players);if(p.length&&p.every(x=>x.done))next()}
+function startRound(){
+ if(!Object.keys(imgs).length)return alert('Noch keine Bilder da. Warte kurz oder lade eigene hoch.');
+ G.round++;G.pool=pool();
+ Object.values(G.players).forEach(p=>{p.sub=null;p.img=pick(G.pool)});
+ phase('edit',G.secs);push();
+}
+
+function recv(m){
+ if(m.t==='img'){
+  imgs[m.id]=m.src;
+  if(m.by===me&&S?.phase==='edit'&&!sent){draft.img=m.id;paint()}
+  if(S?.phase==='lobby')lobby();
+  return;
+ }
+ S=m.s;
+ const key=S.phase+S.round+(S.phase==='vote'?':'+S.cur:'');
+ if(S.phase==='lobby')return lobby();
+ if(key!==view){view=key;end=Date.now()+S.left*1000;({edit,vote,result})[S.phase]();
+  ({edit:sfx.round,vote:sfx.boing,result:sfx.horn})[S.phase]();}
+ const st=$('#st');if(st)st.textContent=Object.values(S.players).filter(p=>p.done).length+' von '+Object.keys(S.players).length+' fertig';
+}
+setInterval(()=>{
+ const t=$('#time');if(!t)return;
+ const s=Math.max(0,Math.ceil((end-Date.now())/1000));t.textContent=s+' s';
+ if(s&&s<=5&&!sent&&t.dataset.s!=s){t.dataset.s=s;sfx.tick()}
+ if(!s&&!sent)$('#done')?.click();
+},500);
+
+function upload(input){
+ [...input.files].forEach(f=>{
+  const i=new Image(),url=URL.createObjectURL(f);
+  i.onload=()=>{
+   const k=Math.min(1,800/Math.max(i.width,i.height)),c=document.createElement('canvas');
+   c.width=i.width*k;c.height=i.height*k;
+   const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(i,0,0,c.width,c.height);
+   send({t:'img',src:c.toDataURL('image/jpeg',.8)});URL.revokeObjectURL(url);
+  };
+  i.onerror=()=>alert('Dieses Bildformat geht nicht. Nimm JPG oder PNG.');
+  i.src=url;
+ });
+ input.value='';
+}
+const uploader='<label class="file">Eigenes Bild hochladen<input type="file" id="up" accept="image/*" multiple hidden></label>';
+
+function lobby(){
+ app.innerHTML=`<div class="card"><b>Einladungslink</b><br><input readonly value="${esc(location.href)}" style="width:100%"><button id="copy">Link kopieren</button><button id="share">Link teilen</button></div>
+ <div class="card"><b>Spieler</b><p>${Object.values(S.players).map(p=>esc(p.name)).join(', ')}</p>${uploader}<p>${Object.keys(imgs).length} Bilder geladen. ${esc(S.status||'')}</p>
+ ${host?'<p><b>Meme-Packs</b><br>'+Object.entries(PACKS).map(([k,n])=>`<button data-p="${k}" class="${G.packs.includes(k)?'on':''}">${n}</button>`).join('')+'</p>':''}
+ ${host?`<label>Runden <input type="number" id="r" min="1" max="20" value="${G.rounds}"></label> <label>Sekunden <input type="number" id="s" min="20" max="600" value="${G.secs}"></label><br><button id="start">Spiel starten</button>`:'Der Gastgeber startet das Spiel.'}</div>`;
+ $('#copy').onclick=e=>{navigator.clipboard.writeText(location.href);e.target.textContent='Kopiert'};
+ $('#up').onchange=e=>upload(e.target);
+ $('#share').onclick=()=>navigator.share?navigator.share({url:location.href}).catch(()=>{}):$('#copy').click();
+ if(host){
+  $('#r').onchange=e=>G.rounds=+e.target.value||3;
+  $('#s').onchange=e=>G.secs=Math.max(20,+e.target.value||90);
+  $('#start').onclick=startRound;
+  app.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{
+   const k=b.dataset.p;
+   G.packs=G.packs.includes(k)?G.packs.filter(x=>x!==k):[...G.packs,k];
+   if(!G.packs.length)G.packs=['top'];
+   lobby();
+  });
+ }
+}
+
+function meme(img,boxes){
+ const d=document.createElement('div');d.className='meme';
+ const i=new Image();i.src=imgs[img]||'';d.append(i);
+ (boxes||[]).forEach(b=>{
+  const e=document.createElement('div');e.className='box';e.textContent=b.t;
+  e.style.cssText=`left:${+b.x}%;top:${+b.y}%;font-size:${+b.s}cqw`;d.append(e);
+ });
+ return d;
+}
+
+function edit(){
+ sent=false;sel=0;
+ draft={img:S.players[me]?.img,boxes:[{t:S.packs.includes('spicy')?pick(SPICY):'Oben Text',x:50,y:12,s:7},{t:'Unten Text',x:50,y:88,s:7}]};
+ app.innerHTML=`<p><b>Runde ${S.round} von ${S.rounds}</b>, noch <b id="time"></b>. <span id="st"></span></p><div id="stage" class="edit"></div>
+ <div class="card" id="tools"><input id="txt" placeholder="Text des gewählten Felds" style="width:100%"><label>Größe <input type="range" id="size" min="3" max="18"></label><br>
+ <button id="add">Textfeld hinzufügen</button><button id="del">Textfeld löschen</button><br><button id="swap">Anderes Bild</button>${uploader}<br><button id="done">Meme abgeben</button></div>`;
+ $('#txt').oninput=e=>{const b=draft.boxes[sel];if(b){b.t=e.target.value;paint(true)}};
+ $('#size').oninput=e=>{const b=draft.boxes[sel];if(b){b.s=+e.target.value;paint(true)}};
+ $('#add').onclick=()=>{sel=draft.boxes.push({t:'Neuer Text',x:50,y:50,s:8})-1;paint()};
+ $('#del').onclick=()=>{draft.boxes.splice(sel,1);sel=0;paint()};
+ $('#swap').onclick=()=>{const k=S.pool;draft.img=k[(k.indexOf(draft.img)+1)%k.length];paint()};
+ $('#up').onchange=e=>upload(e.target);
+ $('#done').onclick=()=>{sent=true;$('#tools').innerHTML='Abgegeben. Warte auf die anderen.';$('#stage').className='';send({t:'sub',round:S.round,sub:draft})};
+ paint();
+}
+function paint(keep){
+ const m=meme(draft.img,draft.boxes);$('#stage').replaceChildren(m);
+ m.querySelectorAll('.box').forEach((e,i)=>{
+  if(i===sel)e.classList.add('on');
+  e.onpointerdown=ev=>{
+   if(sent)return;
+   ev.preventDefault();sel=i;fill();
+   m.querySelectorAll('.box').forEach(o=>o.classList.toggle('on',o===e));
+   e.setPointerCapture(ev.pointerId);
+   e.onpointermove=v=>{
+    const r=m.getBoundingClientRect(),b=draft.boxes[i],c=n=>Math.max(0,Math.min(100,n));
+    b.x=c((v.clientX-r.left)/r.width*100);b.y=c((v.clientY-r.top)/r.height*100);
+    e.style.left=b.x+'%';e.style.top=b.y+'%';
+   };
+   e.onpointerup=e.onpointercancel=()=>e.onpointermove=null;
+  };
+ });
+ if(!keep)fill();
+}
+function fill(){const b=draft.boxes[sel];$('#txt').value=b?b.t:'';if(b)$('#size').value=b.s}
+
+function vote(){
+ const q=S.queue[S.cur],mine=q.id===me;sent=mine;
+ app.innerHTML=`<p><b>Meme ${S.cur+1} von ${S.queue.length}</b>, noch <b id="time"></b>. <span id="st"></span></p><div class="card" id="c"></div>`;
+ const c=$('#c');c.append(meme(q.sub.img,q.sub.boxes));
+ if(mine)return c.append('Das ist dein Meme. Die anderen stimmen ab.');
+ [['Naja',0,'sad'],['Gut',1,'boing'],['Brüller',3,'horn']].forEach(([label,v,snd])=>{
+  const b=document.createElement('button');b.textContent=label;
+  b.onclick=()=>{
+   if(sent)return;
+   sent=true;b.className='on';sfx[snd]();send({t:'vote',v,cur:S.cur});
+  };
+  c.append(b);
+ });
+}
+
+function result(){
+ const last=S.round>=S.rounds,rank=Object.values(S.players).sort((a,b)=>b.score-a.score);
+ app.innerHTML=`<div class="card"><h2>${last?'Endstand':'Zwischenstand'}</h2>${rank.map((p,i)=>`<p>${i+1}. ${esc(p.name)}: <b>${p.score} Punkte</b></p>`).join('')}
+ ${host?`<button id="nx">${last?'Zurück zur Lobby':'Nächste Runde'}</button>`:'Warte auf den Gastgeber.'}</div><div id="list"></div>`;
+ rank.filter(p=>p.sub).forEach(p=>{
+  const c=document.createElement('div');c.className='card';c.append(p.name,meme(p.sub.img,p.sub.boxes));$('#list').append(c);
+ });
+ if(host)$('#nx').onclick=()=>{
+  if(!last)return startRound();
+  G.round=0;Object.values(G.players).forEach(p=>p.score=0);phase('lobby',0);view='';push();
+ };
+}
+</script>
+</html>
