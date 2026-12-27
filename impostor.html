@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Impostor</title>
+<style>
+body{margin:0;background:radial-gradient(circle at 50% 0,#7a1f2b,#12070b 75%) fixed;color:#fff;font:17px/1.4 system-ui,sans-serif;text-align:center;min-height:100vh}
+main{max-width:640px;margin:auto;padding:12px}h1{color:#ffe23f;margin:6px}
+.card{background:#ffffff14;border:2px solid #ffffff30;border-radius:16px;padding:12px;margin:12px 0}
+button,input,select,textarea{font:inherit;margin:4px;padding:10px 14px;border-radius:12px;border:2px solid #000;background:#fff;color:#000;max-width:100%;box-sizing:border-box}
+button{background:#ffe23f;font-weight:700}button.on{background:#3dffd0}textarea{width:100%}
+.big{font-size:34px;font-weight:900;margin:18px 0}
+</style>
+<main><a href="./spiele.html" style="color:#9cf">← Alle Spiele</a><h1>🕵️ IMPOSTOR</h1><div id="app"></div></main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),room=location.hash.slice(1),esc=t=>String(t).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const app=$('app');
+// Wort:Hinweis
+const CATS={
+'Tiere':'Pinguin:Kälte,Giraffe:Höhe,Hai:Flosse,Eule:Nacht,Känguru:Beutel,Igel:Stacheln,Delfin:klug,Kamel:Wüste,Biene:Sommer,Faultier:langsam',
+'Essen':'Pizza:rund,Sushi:Rolle,Döner:Spieß,Eis:kalt,Spaghetti:lang,Pommes:Salz,Pfannkuchen:flach,Popcorn:Kino,Schokolade:süß,Lasagne:Schichten',
+'Getränke':'Kaffee:Morgen,Cola:Blasen,Tee:Beutel,Kakao:braun,Limonade:Zitrone,Milch:Kuh,Smoothie:Mixer,Wasser:Quelle',
+'Orte':'Flughafen:Koffer,Schwimmbad:nass,Bibliothek:leise,Zoo:Gehege,Krankenhaus:weiß,Strand:Sand,Bahnhof:warten,Museum:alt,Supermarkt:Wagen,Kino:dunkel',
+'Berufe':'Pilot:Höhe,Bäcker:früh,Zahnarzt:Stuhl,Feuerwehrmann:Sirene,Lehrer:Tafel,Koch:Messer,Gärtner:grün,Polizist:Uniform,Astronaut:schwerelos,Friseur:Spiegel',
+'Schule':'Tafel:schreiben,Pause:Klingel,Zeugnis:Noten,Turnhalle:Ball,Klassenfahrt:Bus,Hausaufgaben:Nachmittag,Lineal:gerade,Mensa:Tablett',
+'Sport':'Fußball:Rasen,Tennis:Netz,Boxen:Ring,Skifahren:Winter,Schwimmen:Bahn,Basketball:Korb,Reiten:Sattel,Golf:Loch,Surfen:Welle,Klettern:Seil',
+'Länder':'Italien:Stiefel,Japan:Inseln,Ägypten:Wüste,Brasilien:Karneval,Kanada:Ahorn,Australien:weit,Schweiz:Berge,Frankreich:Turm,Indien:Gewürze,Island:Vulkan',
+'Haushalt':'Kühlschrank:kalt,Staubsauger:laut,Toaster:Brot,Spiegel:Bild,Sofa:weich,Wecker:Morgen,Föhn:heiß,Besen:fegen,Lampe:hell,Waschmaschine:drehen',
+'Fahrzeuge':'Fahrrad:Kette,U-Boot:tief,Hubschrauber:Rotor,Traktor:Feld,Skateboard:Rollen,Zug:Gleise,Segelboot:Wind,Rakete:Start,Krankenwagen:schnell',
+'Natur':'Vulkan:heiß,Regenbogen:bunt,Wasserfall:laut,Gewitter:Licht,Wüste:trocken,Gletscher:langsam,Höhle:dunkel,Insel:allein,Nebel:grau',
+'Feste':'Weihnachten:Kerzen,Ostern:suchen,Halloween:Kürbis,Silvester:Knall,Geburtstag:Kuchen,Karneval:Kostüm,Hochzeit:Ring',
+'Videospiele':'Controller:Knöpfe,Highscore:Zahl,Endgegner:schwer,Level:Stufe,Headset:Stimme,Respawn:zurück,Lootbox:Zufall,Speicherpunkt:sicher',
+'Märchen':'Drache:Feuer,Prinzessin:Krone,Hexe:Besen,Zwerg:klein,Zauberstab:Funken,Schloss:Turm,Wolf:Wald,Einhorn:Horn',
+'Musik':'Gitarre:Saiten,Schlagzeug:Takt,Konzert:Bühne,Mikrofon:Stimme,Klavier:Tasten,Kopfhörer:allein,DJ:Nacht,Flöte:Luft'
+};
+let host,conn,me,peer,names=[],chosen=Object.keys(CATS),imps=1,hint=true,own='',players={},last=null,online=false;
+const shuffle=a=>a.map(v=>[Math.random(),v]).sort((x,y)=>x[0]-y[0]).map(x=>x[1]);
+function deal(n){
+ const words=chosen.flatMap(c=>c==='Eigene'?own.split(',').map(t=>t.trim()).filter(Boolean):CATS[c].split(',').map(w=>w+':'+c));
+ if(!words.length){alert('Wähle mindestens eine Kategorie mit Wörtern.');return}
+ if(imps>=n){alert('Es muss weniger Impostor als Spieler geben.');return}
+ const fresh=words.filter(w=>w!==last);last=shuffle(fresh.length?fresh:words)[0];
+ const [word,clue='Eigene Kategorie']=last.split(':'),roles=shuffle([...Array(n).keys()].map(i=>i<imps));
+ return{word,starter:Math.random()*n|0,cards:roles.map(imp=>imp?{imp,hint:hint?clue:''}:{imp,word})};
+}
+const face=c=>c.imp?`<div class="big" style="color:#ff4655">Du bist der<br>IMPOSTOR</div>${c.hint?`<p>Hinweis: <b>${esc(c.hint)}</b></p>`:''}`:`<p>Dein Begriff:</p><div class="big">${esc(c.word)}</div>`;
+function settings(){
+ return`<div class="card"><b>Kategorien</b><br><button id="all">Alle an/aus</button><br>${[...Object.keys(CATS),'Eigene'].map(c=>`<button data-c="${c}" class="${chosen.includes(c)?'on':''}">${c}</button>`).join('')}
+ <textarea id="own" rows="2" placeholder="Eigene Wörter, mit Komma getrennt">${esc(own)}</textarea></div>
+ <div class="card">Impostor: <select id="imps">${[1,2,3,4].map(i=>`<option ${i===imps?'selected':''}>${i}</option>`).join('')}</select><br><button id="hint" class="${hint?'on':''}">Hinweis für Impostor: ${hint?'an':'aus'}</button></div>`;
+}
+function wire(redraw){
+ document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{const c=b.dataset.c;chosen=chosen.includes(c)?chosen.filter(x=>x!==c):[...chosen,c];redraw()});
+ $('all').onclick=()=>{chosen=chosen.length>=15?[]:Object.keys(CATS);redraw()};
+ $('own').oninput=e=>{own=e.target.value;if(own&&!chosen.includes('Eigene'))chosen.push('Eigene')};
+ $('imps').onchange=e=>imps=+e.target.value;
+ $('hint').onclick=()=>{hint=!hint;redraw()};
+}
+function menu(){app.innerHTML='<div class="card"><button id="loc">Lokal an einem Gerät</button><br><button id="on">Online mit Link</button></div>';$('loc').onclick=localSetup;$('on').onclick=nameScreen}
+// Lokal
+let text='';
+function localSetup(){
+ app.innerHTML=`<div class="card"><b>Spieler</b> (ein Name pro Zeile)<textarea id="names" rows="5" placeholder="Anna&#10;Ben&#10;Cem">${esc(text)}</textarea></div>${settings()}<button id="start">Los</button>`;
+ wire(localSetup);$('names').oninput=e=>text=e.target.value;
+ $('start').onclick=()=>{
+  names=text.split('\n').map(t=>t.trim()).filter(Boolean);
+  if(names.length<3)return alert('Ihr braucht mindestens 3 Spieler.');
+  const d=deal(names.length);if(d)pass(d,0);
+ };
+}
+function pass(d,i){
+ if(i>=names.length){
+  app.innerHTML=`<div class="card"><p>Alle haben ihren Begriff.</p><div class="big">${esc(names[d.starter])} beginnt!</div><div id="sol"></div><button id="solve">Auflösen</button><button id="again">Neue Runde</button></div>`;
+  $('solve').onclick=()=>$('sol').innerHTML=`<p>Begriff: <b>${esc(d.word)}</b><br>Impostor: <b>${names.filter((_,k)=>d.cards[k].imp).map(esc).join(', ')}</b></p>`;
+  $('again').onclick=localSetup;return;
+ }
+ app.innerHTML=`<div class="card"><p>Gib das Gerät an</p><div class="big">${esc(names[i])}</div><button id="show">Begriff zeigen</button></div>`;
+ $('show').onclick=()=>{app.innerHTML=`<div class="card">${face(d.cards[i])}<button id="hide">Verstecken und weitergeben</button></div>`;$('hide').onclick=()=>pass(d,i+1)};
+}
+// Online
+let myCard=null,list=[],starterName='',round=0,open=false,sol='';
+const snapshot=()=>({list:Object.values(players).map(p=>p.name),round,starterName,sol});
+function push(){
+ for(const [id,p] of Object.entries(players)){const d={...snapshot(),card:p.card};if(id===me)receive(d);else if(p.conn?.open)p.conn.send(d)}
+}
+function receive(d){
+ if(d.round!==round||!myCard)open=false;
+ list=d.list;round=d.round;starterName=d.starterName;sol=d.sol;myCard=d.card;
+ if(host&&!myCard)return lobby();
+ app.innerHTML=myCard?`<div class="card">${open?face(myCard)+'<button id="peek">Verstecken</button>':'<button id="peek">Meinen Begriff zeigen</button>'}<p>${esc(starterName)} beginnt.</p>${sol?`<p>${esc(sol)}</p>`:''}</div>${host?'<button id="solve">Auflösen</button><button id="next">Neue Runde</button><button id="back">Einstellungen</button>':''}`
+ :`<div class="card"><p>Warte auf die nächste Runde …</p><p>${list.map(esc).join(', ')}</p></div>`;
+ if($('peek'))$('peek').onclick=()=>{open=!open;receive(d)};
+ if(host&&myCard){
+  $('next').onclick=start;
+  $('back').onclick=()=>{for(const p of Object.values(players))p.card=null;push()};
+  $('solve').onclick=()=>{const all=Object.values(players).filter(p=>p.card);sol=`Begriff: ${all.find(p=>!p.card.imp)?.card.word||'–'} · Impostor: ${all.filter(p=>p.card.imp).map(p=>p.name).join(', ')}`;push()};
+ }
+}
+function lobby(){
+ app.innerHTML=`<div class="card"><button id="share">Link teilen</button><p>${list.map(esc).join(', ')} (${list.length})</p></div>${settings()}<button id="start">Los</button>`;
+ wire(lobby);$('start').onclick=start;
+ $('share').onclick=()=>navigator.share?navigator.share({url:location.href}).catch(()=>{}):navigator.clipboard.writeText(location.href);
+}
+function start(){
+ const ps=Object.values(players);if(ps.length<3)return alert('Ihr braucht mindestens 3 Spieler.');
+ const d=deal(ps.length);if(!d)return;
+ ps.forEach((p,i)=>p.card=d.cards[i]);round++;starterName=ps[d.starter].name;sol='';myCard=null;push();
+}
+function nameScreen(){
+ app.innerHTML=`<div class="card"><input id="nick" placeholder="Dein Name" maxlength="14"><button id="go">${room?'Beitreten':'Raum erstellen'}</button></div>`;
+ $('go').onclick=()=>{
+  const nick=$('nick').value.trim().slice(0,14)||'Spieler';app.textContent='Verbinde …';
+  peer=new Peer();
+  peer.on('error',e=>app.textContent='Verbindung fehlgeschlagen ('+e.type+'). Seite neu laden.');
+  peer.once('open',id=>{
+   me=id;
+   if(!room){
+    host=true;history.replaceState(0,'','#'+id);players[id]={name:nick,card:null};
+    peer.on('connection',c=>{
+     c.on('data',m=>{if(m.join!==undefined){players[c.peer]={name:String(m.join).slice(0,14),conn:c,card:null};push()}});
+     c.on('close',()=>{delete players[c.peer];push()});
+    });
+    push();
+   }else{
+    conn=peer.connect(room);
+    conn.on('open',()=>conn.send({join:nick}));
+    conn.on('data',receive);
+    conn.on('close',()=>app.textContent='Der Gastgeber hat das Spiel verlassen.');
+   }
+  });
+ };
+}
+room?nameScreen():menu();
+</script>
+</html>
