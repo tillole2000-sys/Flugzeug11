@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Hauptstadt-Jagd</title>
+<style>
+body{margin:0;background:radial-gradient(circle at 50% 30%,#1d3566,#050814 75%) fixed;color:#fff;font:16px/1.4 system-ui,sans-serif;text-align:center;min-height:100vh}
+h1{margin:8px;font-size:28px;color:#ffe23f}
+#q{font-size:30px;font-weight:700;min-height:32px;padding:0 8px}
+canvas{display:block;margin:6px auto;touch-action:none;cursor:crosshair}
+button,label{font:inherit;display:inline-block;margin:4px;padding:8px 14px;border-radius:12px;border:2px solid #000;background:#ffe23f;color:#000;font-weight:700;cursor:pointer}
+label{background:#fff}
+input,select{font:inherit;padding:8px 10px;border-radius:12px;border:2px solid #000}[hidden]{display:none!important}
+</style>
+<a href="./spiele.html" style="color:#9cf">← Alle Spiele</a>
+<h1>HAUPTSTADT-JAGD</h1>
+<div id="q">Lade Weltkarte …</div><div id="time"></div><div id="r"></div>
+<div id="menu"><input id="name" placeholder="Dein Name" maxlength="14"><button id="go" disabled>Mitspielen</button><br><button id="share" hidden>Link teilen</button></div>
+<label id="rl" hidden>Runden <select id="rounds"><option>5</option><option>6</option><option selected>7</option><option>8</option><option>9</option><option>10</option></select></label>
+<canvas id="c"></canvas>
+<button id="ok" hidden>Tipp bestätigen</button><button id="next" hidden>Spiel starten</button><br>
+<label><input type="checkbox" id="borders" checked> Grenzen</label><label><input type="checkbox" id="names" checked> Ländernamen</label><label><input type="checkbox" id="rivers" checked> Flüsse</label>
+<button id="plus">+</button><button id="minus">−</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d');
+const BASE='https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@v5.1.2/geojson/ne_50m_';
+let size,R,zoom=1,proj,path,lands=[],rivers,list=[],guess,done=true;
+const lower=f=>Object.fromEntries(Object.entries(f.properties).map(([k,v])=>[k.toLowerCase(),v]));
+function resize(){
+ size=Math.min(innerWidth-12,Math.max(300,innerHeight-320),760);const d=Math.min(2,devicePixelRatio||1);
+ cv.width=cv.height=size*d;cv.style.width=cv.style.height=size+'px';g.setTransform(d,0,0,d,0,0);
+ R=size/2-4;proj=d3.geoOrthographic().translate([size/2,size/2]).scale(R*zoom).clipAngle(90).rotate(proj?proj.rotate():[-10,-30]);
+ path=d3.geoPath(proj,g);draw();
+}
+let pending;function draw(){if(!pending)pending=requestAnimationFrame(render)}
+function visible(p){return d3.geoDistance(p,[-proj.rotate()[0],-proj.rotate()[1]])<1.5}
+function dot(p,col,label){if(!p||!visible(p))return;const [x,y]=proj(p);g.beginPath();g.arc(x,y,6,0,7);g.fillStyle=col;g.fill();g.lineWidth=2;g.strokeStyle='#000';g.stroke();if(label){g.font='bold 13px system-ui';g.lineWidth=4;g.strokeText(label,x,y-12);g.fillStyle='#fff';g.fillText(label,x,y-12)}}
+function render(){
+ pending=0;g.clearRect(0,0,size,size);g.textAlign='center';g.lineJoin='round';
+ g.beginPath();path({type:'Sphere'});g.fillStyle='#2a6fb8';g.fill();
+ g.beginPath();for(const f of lands)path(f);g.fillStyle='#7fb069';g.fill();
+ if($('borders').checked){g.strokeStyle='#2f4a28';g.lineWidth=.8;g.stroke()}
+ if($('rivers').checked&&rivers){g.beginPath();path(rivers);g.strokeStyle='#4ea8ff';g.lineWidth=1;g.stroke()}
+ if($('names').checked){
+  const used=[];g.font='11px system-ui';g.fillStyle='#10200c';
+  for(const f of lands){
+   if(!visible(f.center))continue;const [x,y]=proj(f.center),w=g.measureText(f.name).width/2+2;
+   if(f.area*R*R*zoom*zoom<w*w*.5||used.some(u=>Math.abs(u[0]-x)<u[2]+w&&Math.abs(u[1]-y)<12))continue;
+   used.push([x,y,w]);g.fillText(f.name,x,y);
+  }
+ }
+ if(S.phase==='show'){
+  for(const p of Object.values(S.players))if(p.guess){g.beginPath();path({type:'LineString',coordinates:[p.guess,S.pos]});g.strokeStyle=p.col;g.lineWidth=2;g.stroke();dot(p.guess,p.col,p.name)}
+  dot(S.pos,'#3ddc84',S.city);
+ }else
+ dot(guess,'#ff4655');
+}
+const room=location.hash.slice(1),COL=['#ff4655','#ffd83d','#c86bff','#ff8a1f','#3dffd0','#fff','#ff7ac8','#9be37a'];
+let S={phase:'lobby',players:{}},me='host',host=false,peer,conn,conns=[],timer,shown='',left=0,rounds=7,ready=false,myName='';
+const esc=t=>String(t).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+function push(){S.left=Math.max(0,Math.round((left-Date.now())/1000));for(const c of conns)if(c.open)c.send(S);apply()}
+function add(id,name){S.players[id]={name:String(name).slice(0,14),col:COL[Object.keys(S.players).length%8],score:0,guess:null,done:false}}
+function handle(id,m){
+ const p=S.players[id];
+ if(!p||S.phase!=='ask'||m.round!==S.round||p.done||!Array.isArray(m.guess)||!m.guess.every(Number.isFinite))return;
+ p.guess=m.guess;p.done=true;
+ if(Object.values(S.players).every(q=>q.done))reveal();else push();
+}
+function nextRound(){
+ if(S.round>=S.rounds){S.phase='end';return push()}
+ S.round++;const c=list[S.round-1];S.phase='ask';S.city=c.city;S.country=S.pos=null;
+ for(const p of Object.values(S.players))Object.assign(p,{guess:null,done:false,pts:0,km:null});
+ left=Date.now()+45000;clearTimeout(timer);timer=setTimeout(reveal,47000);push();
+}
+function reveal(){
+ if(S.phase!=='ask')return;clearTimeout(timer);const c=list[S.round-1];S.phase='show';S.country=c.country;S.pos=c.pos;
+ for(const p of Object.values(S.players)){
+  if(!p.guess)continue;const km=d3.geoDistance(p.guess,c.pos)*6371;p.km=Math.round(km);p.pts=km<30?1000:Math.round(1000*Math.exp(-km/1200));p.score+=p.pts;
+ }
+ push();
+}
+function start(){d3.shuffle(list);S.rounds=rounds;S.round=0;for(const p of Object.values(S.players))p.score=0;nextRound()}
+function apply(){
+ const key=S.phase+(S.round||'');
+ if(key!==shown){
+  shown=key;done=S.phase!=='ask';guess=null;$('ok').hidden=true;
+  if(S.phase==='ask')left=Date.now()+S.left*1000;
+  if(S.phase==='show')proj.rotate([-S.pos[0],-S.pos[1]]);
+ }
+ const all=Object.values(S.players),rank=[...all].sort((a,b)=>b.score-a.score);
+ $('menu').hidden=S.phase!=='lobby';
+ $('share').hidden=false;$('next').hidden=!host||S.phase==='ask';
+ $('next').textContent=S.phase==='lobby'?'Spiel starten':S.phase==='end'?'Neues Spiel':S.round<S.rounds?'Weiter':'Endstand';
+ $('rl').hidden=!host||!['lobby','end'].includes(S.phase);
+ $('q').textContent=S.phase==='lobby'?'Warte auf Mitspieler …':S.phase==='end'?`🏆 ${rank.filter(p=>p.score===rank[0].score).map(p=>p.name).join(' und ')} gewinnt!`:`${S.round}/${S.rounds}: ${S.phase==='show'?S.city+', '+S.country:'📍 '+S.city}`;
+ $('r').innerHTML=(S.phase==='lobby'?all:rank).map(p=>`<span style="color:${p.col};margin:0 8px;display:inline-block">${esc(p.name)}: ${p.score}${S.phase==='show'?` (+${p.pts||0}${p.km===null?', kein Tipp':', '+p.km+' km'})`:S.phase==='ask'&&p.done?' ✓':''}</span>`).join('');
+ draw();
+}
+function enter(){
+ myName=$('name').value.trim()||'Spieler';$('go').disabled=true;$('q').textContent='Verbinde …';
+ peer=new Peer();
+ peer.on('error',e=>{$('q').textContent='Verbindung fehlgeschlagen ('+e.type+'). Seite neu laden.'});
+ peer.once('open',id=>{
+  if(!room){
+   host=true;me=id;history.replaceState(0,'','#'+id);add(id,myName);
+   peer.on('connection',c=>{
+    c.on('data',m=>{if(m.join!==undefined){add(c.peer,m.join);conns.push(c);push()}else handle(c.peer,m)});
+    c.on('close',()=>{delete S.players[c.peer];conns=conns.filter(x=>x!==c);if(S.phase==='ask'&&Object.values(S.players).every(p=>p.done))reveal();else push()});
+   });
+   $('go').hidden=$('name').hidden=true;apply();
+  }else{
+   me=id;conn=peer.connect(room);
+   conn.on('open',()=>conn.send({join:myName}));
+   conn.on('data',s=>{S=s;$('go').hidden=$('name').hidden=true;apply()});
+   conn.on('close',()=>{$('q').textContent='Der Gastgeber hat das Spiel verlassen.'});
+  }
+ });
+}
+$('next').onclick=()=>{if(S.phase==='show')nextRound();else{rounds=+$('rounds').value;start()}};
+$('ok').onclick=()=>{
+ $('ok').hidden=true;done=true;const m={guess,round:S.round};
+ if(host)handle(me,m);else conn.send(m);draw();
+};
+$('go').onclick=()=>ready&&enter();
+$('share').onclick=()=>navigator.share?navigator.share({url:location.href}).catch(()=>{}):navigator.clipboard.writeText(location.href);
+setInterval(()=>{$('time').textContent=S.phase==='ask'?Math.max(0,Math.ceil((left-Date.now())/1000))+' s':''},300);
+const fingers=new Map;let moved=0,pinch=0;
+const setZoom=z=>{zoom=Math.max(1,Math.min(14,z));proj.scale(R*zoom);draw()};
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);fingers.set(e.pointerId,[e.offsetX,e.offsetY]);if(fingers.size===1)moved=0;else moved=99;pinch=0};
+cv.onpointermove=e=>{
+ const old=fingers.get(e.pointerId);if(!old)return;const now=[e.offsetX,e.offsetY];fingers.set(e.pointerId,now);
+ if(fingers.size===2){const [a,b]=[...fingers.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(pinch)setZoom(zoom*d/pinch);pinch=d;return}
+ const dx=now[0]-old[0],dy=now[1]-old[1],r=proj.rotate(),k=57/(R*zoom);moved+=Math.abs(dx)+Math.abs(dy);
+ proj.rotate([r[0]+dx*k,Math.max(-90,Math.min(90,r[1]-dy*k))]);draw();
+};
+cv.onpointerup=e=>{
+ fingers.delete(e.pointerId);
+ if(moved<8&&!done&&Math.hypot(e.offsetX-size/2,e.offsetY-size/2)<=R*zoom){guess=proj.invert([e.offsetX,e.offsetY]);$('ok').hidden=false;draw()}
+};
+cv.onpointercancel=e=>fingers.delete(e.pointerId);
+cv.onwheel=e=>{e.preventDefault();setZoom(zoom*(e.deltaY<0?1.15:.87))};
+$('plus').onclick=()=>setZoom(zoom*1.5);$('minus').onclick=()=>setZoom(zoom/1.5);
+for(const id of['borders','names','rivers'])$(id).onchange=draw;
+onresize=()=>proj&&resize();
+const load=n=>fetch(BASE+n+'.geojson').then(r=>{if(!r.ok)throw 0;return r.json()});
+Promise.all([load('admin_0_countries'),load('populated_places')]).then(([countries,places])=>{
+ const names={};
+ lands=countries.features.map(f=>{
+  const p=lower(f);names[p.adm0_a3]=p.name_de||p.name;
+  // jede Teilfläche einzeln richtig herum drehen
+  const t=f.geometry.type,c=f.geometry.coordinates;
+  for(const poly of t==='Polygon'?[c]:c)if(d3.geoArea({type:'Polygon',coordinates:poly})>2*Math.PI)poly.forEach(r=>r.reverse());
+  f.name=names[p.adm0_a3];f.center=p.label_x!==undefined?[p.label_x,p.label_y]:d3.geoCentroid(f);f.area=d3.geoArea(f);return f;
+ }).sort((a,b)=>b.area-a.area);
+ const seen=new Set;
+ for(const f of places.features){
+  const p=lower(f);if(p.featurecla!=='Admin-0 capital'||seen.has(p.adm0_a3)||!names[p.adm0_a3])continue;
+  seen.add(p.adm0_a3);list.push({country:names[p.adm0_a3],city:p.name_de||p.name,pos:f.geometry.coordinates});
+ }
+ resize();ready=true;$('go').disabled=false;$('q').textContent=room?'Du wurdest eingeladen.':'Erstelle einen Raum und lade Freunde ein.';
+ load('rivers_lake_centerlines').then(r=>{rivers=r;draw()}).catch(()=>{});
+}).catch(()=>$('q').textContent='Die Weltkarte konnte nicht geladen werden. Prüf dein Internet und lade neu.');
+</script>
+</html>
