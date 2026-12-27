@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wellenlänge</title>
+<style>
+body{margin:0;background:radial-gradient(circle at 50% 0,#6b2fa0,#140a2b 75%) fixed;color:#fff;font:17px/1.4 system-ui,sans-serif;text-align:center;min-height:100vh}
+main{max-width:640px;margin:auto;padding:12px}h1{color:#ffe23f;margin:6px}
+.card{background:#ffffff14;border:2px solid #ffffff30;border-radius:16px;padding:12px;margin:12px 0}
+button,input,select{font:inherit;margin:4px;padding:10px 14px;border-radius:12px;border:2px solid #000;background:#fff;color:#000;max-width:100%;box-sizing:border-box}
+button{background:#ffe23f;font-weight:700}button.on{background:#3dffd0}
+svg{width:100%;touch-action:none;user-select:none;-webkit-user-select:none}
+.ends{display:flex;justify-content:space-between;font-weight:800;font-size:20px;gap:12px}.ends span{max-width:45%}
+</style>
+<main><a href="./spiele.html" style="color:#9cf">← Alle Spiele</a><h1>〰️ WELLENLÄNGE</h1><div id="app"></div></main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),room=location.hash.slice(1),esc=t=>String(t).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const CATS={
+ 'Alltag':['Kalt|Heiß','Billig|Teuer','Langweilig|Spannend','Nützlich|Nutzlos','Leise|Laut','Leicht|Schwer'],
+ 'Essen':['Eklig|Lecker','Gesund|Ungesund','Snack|Mahlzeit','Mild|Scharf','Frühstück|Abendessen','Für Kinder|Für Erwachsene'],
+ 'Filme & Spiele':['Schlechter Film|Meisterwerk','Einfaches Spiel|Schweres Spiel','Held|Schurke','Gruselig|Süß','Unterschätzt|Überschätzt','Retro|Modern'],
+ 'Schule':['Lieblingsfach|Hassfach','Leichte Ausrede|Geniale Ausrede','Streber-Verhalten|Chaoten-Verhalten','Guter Lehrerspruch|Peinlicher Lehrerspruch'],
+ 'Verrückt':['Normal|Seltsam','Würde ich überleben|Keine Chance','Superkraft: nutzlos|Superkraft: mächtig','Haustier|Monster','Cool|Peinlich']
+};
+let host,me,conn,peer,S,view='',dial=90,sent=false;
+let G={phase:'lobby',players:{},cats:['Alltag','Essen'],own:[],rounds:2,n:0},deck=[],order=[],target,guesses={},clue='';
+const COL=['#ff4655','#ffd83d','#3dffd0','#c86bff','#ff8a1f','#4ab8ff','#ff7ac8','#9be37a'];
+const shuffle=a=>a.map(v=>[Math.random(),v]).sort((x,y)=>x[0]-y[0]).map(x=>x[1]);
+// Zielwert bleibt geheim, bis aufgelöst wird
+function state(id){return{...G,me:id,target:G.phase==='show'||(G.phase==='clue'&&id===G.giver)?target:null,guesses:G.phase==='show'?guesses:{},done:Object.keys(guesses)}}
+function push(){for(const id in G.players){const c=G.players[id].conn;if(id===me){S=state(id);render()}else if(c?.open){const s=state(id);s.players=Object.fromEntries(Object.entries(G.players).map(([k,p])=>[k,{name:p.name,col:p.col,score:p.score,pts:p.pts}]));c.send(s)}}}
+function add(id,name,c){G.players[id]={name:String(name).slice(0,14),conn:c,score:0,pts:0,col:COL[Object.keys(G.players).length%8]}}
+function start(){
+ const ids=Object.keys(G.players);if(ids.length<2)return alert('Ihr braucht mindestens 2 Spieler.');
+ const pairs=G.cats.flatMap(c=>c==='Eigene'?G.own:CATS[c]);if(!pairs.length)return alert('Wähle eine Kategorie mit Begriffen.');
+ deck=shuffle(pairs);order=[];for(let i=0;i<G.rounds;i++)order.push(...ids);
+ for(const p of Object.values(G.players))p.score=0;G.n=0;next();
+}
+function next(){
+ order=order.slice();while(G.n<order.length&&!G.players[order[G.n]])order.splice(G.n,1);
+ if(G.n>=order.length){G.phase='end';return push()}
+ G.giver=order[G.n];G.pair=deck[G.n%deck.length];G.total=order.length;G.n++;G.phase='clue';G.clue='';guesses={};target=8+Math.random()*164;push();
+}
+const points=v=>{const d=Math.abs(v-target);return d<=6?4:d<=13?3:d<=21?2:0};
+function reveal(){
+ if(G.phase!=='guess')return;G.phase='show';let sum=0,n=0;
+ for(const [id,p] of Object.entries(G.players)){p.pts=0;if(guesses[id]!==undefined){p.pts=points(guesses[id]);p.score+=p.pts;sum+=p.pts;n++}}
+ const g=G.players[G.giver];if(g&&n){g.pts=Math.round(sum/n);g.score+=g.pts}push();
+}
+const complete=()=>Object.keys(G.players).every(id=>id===G.giver||guesses[id]!==undefined);
+function handle(id,m){
+ if(!G.players[id])return;
+ if(m.own){const t=String(m.own).slice(0,80);if(/^[^|]+\|[^|]+$/.test(t)&&G.own.length<100){G.own.push(t);if(!G.cats.includes('Eigene'))G.cats.push('Eigene');push()}}
+ else if(m.clue&&G.phase==='clue'&&id===G.giver){G.clue=String(m.clue).slice(0,60);G.phase='guess';push()}
+ else if(Number.isFinite(m.guess)&&G.phase==='guess'&&id!==G.giver&&guesses[id]===undefined){guesses[id]=Math.max(0,Math.min(180,m.guess));complete()?reveal():push()}
+}
+const send=m=>host?handle(me,m):conn.send(m);
+// Skala: 0° links, 180° rechts
+const at=(deg,r)=>[200-r*Math.cos(deg*Math.PI/180),200-r*Math.sin(deg*Math.PI/180)];
+const wedge=(a,b,col)=>{const [x1,y1]=at(Math.max(0,a),180),[x2,y2]=at(Math.min(180,b),180);return`<path d="M200 200L${x1} ${y1}A180 180 0 0 1 ${x2} ${y2}Z" fill="${col}"/>`};
+const needle=(deg,col,w=7)=>{const [x,y]=at(deg,170);return`<line x1="200" y1="200" x2="${x}" y2="${y}" stroke="${col}" stroke-width="${w}" stroke-linecap="round"/>`};
+function gear(){
+ let t='';for(let i=0;i<16;i++)t+=`<rect x="-7" y="-58" width="14" height="16" rx="3" transform="rotate(${i*22.5})"/>`;
+ return`<g transform="translate(200 200) rotate(${dial*2})" fill="#ffe23f" stroke="#000" stroke-width="2">${t}<circle r="46"/><circle r="14" fill="#140a2b"/><circle cy="-30" r="7" fill="#ff4655"/></g>`;
+}
+function scale(){
+ let z='';const v=S.target;
+ if(v!==null)z=wedge(v-21,v+21,'#f4a259')+wedge(v-13,v+13,'#e76f51')+wedge(v-6,v+6,'#2a9d8f');
+ let n='';if(S.phase==='show')n=Object.entries(S.guesses).map(([id,d])=>needle(d,S.players[id]?.col||'#fff',5)).join('');
+ if(S.phase==='guess'&&S.me!==S.giver)n=needle(dial,'#ff4655');
+ return`<svg viewBox="0 0 400 265"><path d="M15 200A185 185 0 0 1 385 200Z" fill="#f1ead8"/>${z}${n}${S.phase==='guess'&&S.me!==S.giver&&!sent?gear():'<circle cx="200" cy="200" r="24" fill="#ffe23f" stroke="#000" stroke-width="3"/>'}</svg>`;
+}
+// Zahnrad oder Skala mit dem Finger drehen
+function turn(){
+ const box=$('dial');if(!box)return;box.innerHTML=scale();
+ let last=null;
+ const angle=e=>{const svg=box.firstElementChild.getBoundingClientRect();return Math.atan2(e.clientY-(svg.top+svg.height*200/265),e.clientX-(svg.left+svg.width/2))*180/Math.PI};
+ box.onpointerdown=e=>{if(sent||S.phase!=='guess'||S.me===S.giver)return;box.setPointerCapture(e.pointerId);last=angle(e)};
+ box.onpointermove=e=>{if(last===null)return;const a=angle(e),d=((a-last+540)%360)-180;last=a;dial=Math.max(0,Math.min(180,dial+d*.7));box.innerHTML=scale()};
+ box.onpointerup=box.onpointercancel=()=>last=null;
+}
+let ownText='';
+function lobby(){
+ const all=['Alltag','Essen','Filme & Spiele','Schule','Verrückt','Eigene'];
+ $('app').innerHTML=`<div class="card"><button id="share">Link teilen</button><p>${Object.values(S.players).map(p=>esc(p.name)).join(', ')}</p></div>
+ <div class="card"><b>Kategorien</b><br>${all.map(c=>`<button data-c="${c}" class="${S.cats.includes(c)?'on':''}">${c}${c==='Eigene'?` (${S.own.length})`:''}</button>`).join('')}</div>
+ <div class="card"><b>Eigenes Begriffspaar</b><br><input id="l" placeholder="Links, z. B. Uncool" maxlength="35"><input id="r" placeholder="Rechts, z. B. Cool" maxlength="35"><button id="addown">Hinzufügen</button></div>
+ ${host?`<div class="card">Jeder gibt <select id="rounds">${[1,2,3,4,5].map(i=>`<option ${i===G.rounds?'selected':''}>${i}</option>`).join('')}</select> mal den Hinweis<br><button id="start">Spiel starten</button></div>`:'<p>Der Gastgeber startet das Spiel.</p>'}`;
+ const [l,r]=ownText.split('|');$('l').value=l||'';$('r').value=r||'';
+ $('l').oninput=$('r').oninput=()=>ownText=$('l').value+'|'+$('r').value;
+ $('addown').onclick=()=>{const a=$('l').value.trim().replace(/\|/g,''),b=$('r').value.trim().replace(/\|/g,'');if(a&&b){ownText='';$('l').value=$('r').value='';send({own:a+'|'+b})}};
+ $('share').onclick=()=>navigator.share?navigator.share({url:location.href}).catch(()=>{}):navigator.clipboard.writeText(location.href);
+ if(host){$('start').onclick=start;$('rounds').onchange=e=>G.rounds=+e.target.value;
+  document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{const c=b.dataset.c;G.cats=G.cats.includes(c)?G.cats.filter(x=>x!==c):[...G.cats,c];push()})}
+}
+function render(){
+ if(S.phase==='lobby'){view='';return lobby()}
+ const key=S.phase+S.n,mine=S.me===S.giver,giver=esc(S.players[S.giver]?.name||'?');
+ const rank=Object.values(S.players).sort((a,b)=>b.score-a.score);
+ const table=rank.map(p=>`<div style="color:${p.col}">${esc(p.name)}: ${p.score}${S.phase==='show'?` (+${p.pts})`:''}</div>`).join('');
+ if(S.phase==='end'){view=key;$('app').innerHTML=`<div class="card"><h2>🏆 ${esc(rank[0].name)} gewinnt!</h2>${table}</div>${host?'<button id="again">Zurück zur Lobby</button>':''}`;if(host)$('again').onclick=()=>{G.phase='lobby';push()};return}
+ if(key!==view){
+  view=key;dial=90;sent=S.done.includes(S.me);const [a,b]=S.pair.split('|');
+  $('app').innerHTML=`<p>Runde ${S.n} von ${S.total}. <b>${giver}</b> gibt den Hinweis.</p><div class="card"><div class="ends"><span>⬅ ${esc(a)}</span><span>${esc(b)} ➡</span></div><h2>${S.phase==='clue'?'':'„'+esc(S.clue)+'“'}</h2><div id="dial"></div><div id="act"></div></div><div class="card">${table}</div>`;
+  turn();
+  if(S.phase==='clue')$('act').innerHTML=mine?'<p>Nur du siehst das Ziel. Nenne etwas, das genau dorthin passt.</p><input id="clue" maxlength="60" placeholder="Dein Hinweis"><button id="ok">Senden</button>':`<p>${giver} überlegt sich einen Hinweis …</p>`;
+  if(S.phase==='clue'&&mine)$('ok').onclick=()=>{const v=$('clue').value.trim();if(v)send({clue:v})};
+  if(S.phase==='show'){$('act').innerHTML=host?'<button id="nx">Weiter</button>':'<p>Warte auf den Gastgeber.</p>';if(host)$('nx').onclick=next}
+  if(S.phase==='guess'&&!mine&&!sent){$('act').innerHTML='<p>Drehe am Zahnrad, um deinen Zeiger zu stellen.</p><button id="ok">Antwort abgeben</button>';$('ok').onclick=()=>{sent=true;$('act').innerHTML='';turn();send({guess:dial})}}
+ }
+ if(S.phase==='guess'&&(mine||sent)){
+  const left=Object.keys(S.players).length-1-S.done.length;
+  $('act').innerHTML=`<p>Noch ${left} Antwort(en) offen.</p>${host?'<button id="skip">Jetzt auflösen</button>':''}`;if(host)$('skip').onclick=reveal;
+ }
+}
+$('app').innerHTML=`<div class="card"><input id="nick" placeholder="Dein Name" maxlength="14"><button id="go">${room?'Beitreten':'Raum erstellen'}</button></div>`;
+$('go').onclick=()=>{
+ const nick=$('nick').value.trim()||'Spieler';$('app').textContent='Verbinde …';
+ peer=new Peer();
+ peer.on('error',e=>$('app').textContent='Verbindung fehlgeschlagen ('+e.type+'). Seite neu laden.');
+ peer.once('open',id=>{
+  me=id;
+  if(!room){
+   host=true;history.replaceState(0,'','#'+id);add(id,nick);
+   peer.on('connection',c=>{
+    c.on('data',m=>{if(m.join!==undefined){add(c.peer,m.join,c);push()}else handle(c.peer,m)});
+    c.on('close',()=>{delete G.players[c.peer];delete guesses[c.peer];if(G.phase==='clue'&&c.peer===G.giver)next();else if(G.phase==='guess'&&complete())reveal();else push()});
+   });
+   push();
+  }else{
+   conn=peer.connect(room);
+   conn.on('open',()=>conn.send({join:nick}));
+   conn.on('data',d=>{S=d;render()});
+   conn.on('close',()=>$('app').textContent='Der Gastgeber hat das Spiel verlassen.');
+  }
+ });
+};
+</script>
+</html>
