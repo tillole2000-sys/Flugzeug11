@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Schiffe versenken</title>
+<style>
+body{margin:0;background:radial-gradient(circle at 50% 0,#14508a,#03101f 75%) fixed;color:#fff;font:16px/1.4 system-ui,sans-serif;text-align:center;min-height:100vh}
+h1{margin:8px;color:#ffe23f}#status{font-size:20px;font-weight:700;min-height:28px;padding:0 8px}
+#boards{display:flex;flex-wrap:wrap;justify-content:center;gap:14px}
+.grid{display:grid;grid-template-columns:repeat(10,1fr);gap:2px;width:min(94vw,430px);touch-action:manipulation}
+.c{aspect-ratio:1;background:#1c6fb0;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:18px;cursor:pointer}
+.ship{background:#8d96a8}.miss{background:#0d3a60}.hit{background:#e5484d}.sunk{background:#5c1018}.mine{background:#c97b12}
+button{font:inherit;margin:4px;padding:8px 12px;border-radius:12px;border:2px solid #000;background:#ffe23f;color:#000;font-weight:700}button.on{background:#3dffd0}
+[hidden]{display:none!important}
+</style>
+<a href="./spiele.html" style="color:#9cf">← Alle Spiele</a>
+<h1>🚢 SCHIFFE VERSENKEN</h1>
+<div id="menu"><button id="online">Online mit Freund</button><button id="cpu">Gegen Computer</button></div>
+<div id="status"></div>
+<div id="tools" hidden><button id="rot">Drehen ↔</button><button id="rand">Zufällig</button><button id="ready" hidden>Bereit</button><button id="radar" hidden></button><button id="share" hidden>Link teilen</button><button id="again" hidden>Neues Spiel</button></div>
+<div id="boards" hidden><div id="eWrap"><p>Gegner</p><div class="grid" id="enemy"></div></div><div><p>Deine Flotte</p><div class="grid" id="own"></div></div></div>
+<p><small>Mine getroffen: Der Gegner darf einmal zusätzlich. Radar: zeigt, wie viele Schiffsfelder in 3×3 liegen, und kostet den Zug.</small></p>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),room=location.hash.slice(1),LEN=[5,4,3,3,2],N=[...Array(100).keys()];
+let link,mine,foe,phase='menu',turn,bonus,radars,scan,vert=false,meReady,foeReady,online=false,isHost=false,peer,note='';
+const rnd=a=>a[Math.random()*a.length|0];
+const fresh=()=>({ships:[],mines:[],shots:new Set});
+function cells(i,len,v){const x=i%10,y=i/10|0;if((v?y:x)+len>10)return null;return[...Array(len)].map((_,k)=>i+k*(v?10:1))}
+const used=b=>new Set([...b.ships.flat(),...b.mines]);
+function place(b,i,v){
+ if(b.ships.length<5){const c=cells(i,LEN[b.ships.length],v);if(c&&c.every(k=>!used(b).has(k)))b.ships.push(c)}
+ else if(b.mines.length<3&&!used(b).has(i))b.mines.push(i);
+}
+const full=b=>b.ships.length===5&&b.mines.length===3;
+function randomize(b){Object.assign(b,fresh());while(!full(b))place(b,rnd(N),Math.random()<.5);return b}
+// Antwort auf Schuss oder Radar gegen ein Brett
+function answer(b,m){
+ if(m.scan!==undefined){const x=m.scan%10,y=m.scan/10|0,s=new Set(b.ships.flat());return{found:{i:m.scan,n:N.filter(k=>Math.abs(k%10-x)<2&&Math.abs((k/10|0)-y)<2&&s.has(k)).length}}}
+ b.shots.add(m.shot);const ship=b.ships.find(c=>c.includes(m.shot)),sunk=ship&&ship.every(k=>b.shots.has(k));
+ return{res:{i:m.shot,hit:!!ship,mine:b.mines.includes(m.shot),sunk:sunk?ship:null,over:b.ships.flat().every(k=>b.shots.has(k))}};
+}
+function reset(){
+ mine=fresh();foe={marks:{},nums:{}};phase='place';turn=false;bonus=0;radars=2;scan=meReady=foeReady=false;note='';
+ $('menu').hidden=true;$('tools').hidden=$('boards').hidden=false;draw();
+}
+function startIfReady(){if(meReady&&foeReady&&phase==='place'){phase='play';turn=isHost;draw()}}
+function receive(m){
+ if(m.ready){foeReady=true;startIfReady()}
+ else if(m.again){reset()}
+ else if(m.yourturn){turn=true}
+ else if(m.shot!==undefined||m.scan!==undefined){
+  if(phase!=='play'||turn)return;
+  const a=answer(mine,m);
+  if(a.res?.mine){bonus++;note='Der Gegner ist auf deine Mine gelaufen!'}else if(a.res?.hit)note='Du wurdest getroffen!';else note=a.found?'Der Gegner nutzt das Radar.':'Der Gegner hat danebengeschossen.';
+  if(a.res?.over){phase='over';note='Deine Flotte ist versenkt. Verloren!'}
+  link.send(a);
+ }else if(m.res){
+  const r=m.res;foe.marks[r.i]=r.mine?'mine':r.hit?'hit':'miss';if(r.sunk)for(const k of r.sunk)foe.marks[k]='sunk';
+  note=r.over?'Du hast gewonnen! 🏆':r.sunk?'Versenkt! Noch einmal.':r.hit?'Treffer! Noch einmal.':r.mine?'Mine! Der Gegner bekommt einen Extrazug.':'Daneben.';
+  if(r.over)phase='over';else if(!r.hit)endTurn();
+ }else if(m.found){foe.nums[m.found.i]=m.found.n;note=`Radar: ${m.found.n} Schiffsfelder rund um die Zahl.`;endTurn()}
+ draw();
+}
+function endTurn(){if(bonus>0){bonus--;note+=' Du darfst dank Mine noch einmal.'}else{turn=false;link.send({yourturn:1})}}
+function draw(){
+ const left=mine.ships.length<5;
+ $('status').textContent=phase==='place'?(meReady?'Warte auf den Gegner …':left?`Setze dein Schiff (${LEN[mine.ships.length]} Felder)`:mine.mines.length<3?`Setze ${3-mine.mines.length} Minen`:'Alles gesetzt. Tippe auf Bereit.'):phase==='over'?note:(turn?'Du bist dran. ':'Gegner ist dran. ')+note;
+ $('rot').hidden=$('rand').hidden=phase!=='place'||meReady;$('ready').hidden=phase!=='place'||meReady||!full(mine);
+ $('radar').hidden=phase!=='play';$('radar').textContent=`📡 Radar (${radars})`;$('radar').className=scan?'on':'';
+ $('again').hidden=phase!=='over';$('share').hidden=!online||!isHost||foeReady;$('eWrap').hidden=phase==='place';
+ const s=new Set(mine.ships.flat());
+ for(const id of['own','enemy']){
+  const g=$(id);g.innerHTML='';
+  for(const i of N){
+   const d=document.createElement('div');d.className='c';
+   if(id==='own'){
+    const shot=mine.shots.has(i);
+    d.className+=shot?(s.has(i)?' hit':mine.mines.includes(i)?' mine':' miss'):s.has(i)?' ship':mine.mines.includes(i)?' mine':'';
+    d.textContent=mine.mines.includes(i)?'💣':shot?(s.has(i)?'💥':'•'):'';
+   }else{
+    const k=foe.marks[i];if(k)d.className+=' '+k;
+    d.textContent=k==='mine'?'💣':k==='hit'||k==='sunk'?'💥':k?'•':foe.nums[i]??'';
+   }
+   d.onclick=()=>tap(id,i);g.append(d);
+  }
+ }
+}
+function tap(id,i){
+ if(phase==='place'&&id==='own'&&!meReady)place(mine,i,vert);
+ else if(phase==='play'&&id==='enemy'&&turn){
+  if(scan){scan=false;radars--;link.send({scan:i})}
+  else if(!foe.marks[i]){foe.marks[i]='miss';link.send({shot:i})}
+ }
+ draw();
+}
+// Computergegner
+function computer(){
+ const b=randomize(fresh()),tried=new Set;let targets=[],myTurn=false,extra=0,scans=2;
+ const later=m=>setTimeout(()=>receive(m),550);
+ const act=()=>{
+  if(!myTurn||phase!=='play')return;
+  if(scans&&!targets.length&&Math.random()<.08){scans--;return later({scan:rnd(N)})}
+  let i=targets.pop();while(i===undefined||tried.has(i))i=targets.length?targets.pop():rnd(N.filter(k=>!tried.has(k)&&(k%10+(k/10|0))%2===0).concat(tried.size>45?N.filter(k=>!tried.has(k)):[]));
+  tried.add(i);later({shot:i});
+ };
+ const pass=()=>{if(extra>0){extra--;setTimeout(act,500)}else{myTurn=false;later({yourturn:1})}};
+ return{send(m){
+  if(m.yourturn){myTurn=true;setTimeout(act,600)}
+  else if(m.shot!==undefined||m.scan!==undefined){const a=answer(b,m);if(a.res?.mine)extra++;later(a)}
+  else if(m.res){const r=m.res,i=r.i;if(r.over)return;if(r.hit){for(const [k,ok] of[[i-1,i%10>0],[i+1,i%10<9],[i-10,i>9],[i+10,i<90]])if(ok&&!tried.has(k))targets.push(k);setTimeout(act,600)}else pass()}
+  else if(m.found){if(m.found.n)targets.push(m.found.i);pass()}
+ }};
+}
+function newGame(){reset();if(!online){link=computer();foeReady=true;draw()}}
+$('cpu').onclick=()=>{online=false;isHost=true;newGame()};
+$('online').onclick=()=>{
+ online=true;isHost=!room;reset();note='';$('status').textContent='Verbinde …';
+ peer=new Peer();
+ peer.on('error',e=>$('status').textContent='Verbindung fehlgeschlagen ('+e.type+'). Seite neu laden.');
+ const wire=c=>{link=c;c.on('data',receive);c.on('close',()=>{phase='over';note='Dein Gegner hat das Spiel verlassen.';draw();$('again').hidden=true})};
+ let early=false;
+ peer.once('open',id=>{
+  if(room){const c=peer.connect(room);wire(c);c.on('open',()=>{if(meReady)c.send({ready:1});draw()});return}
+  history.replaceState(0,'','#'+id);draw();
+  peer.on('connection',c=>{if(early)return c.on('open',()=>c.close());early=true;wire(c);c.on('open',()=>{if(meReady)c.send({ready:1});draw()})});
+ });
+};
+$('rot').onclick=()=>{vert=!vert;$('rot').textContent=vert?'Drehen ↕':'Drehen ↔'};
+$('rand').onclick=()=>{randomize(mine);draw()};
+$('ready').onclick=()=>{meReady=true;if(link?.open!==false)link?.send({ready:1});startIfReady();draw()};
+$('radar').onclick=()=>{if(turn&&radars){scan=!scan;draw()}};
+$('again').onclick=()=>{if(online){link.send({again:1});reset()}else newGame()};
+$('share').onclick=()=>navigator.share?navigator.share({url:location.href}).catch(()=>{}):navigator.clipboard.writeText(location.href);
+if(room){$('cpu').hidden=true;$('online').textContent='Spiel beitreten'}
+</script>
+</html>
