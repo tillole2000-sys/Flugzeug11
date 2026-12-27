@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Schach</title>
+<style>
+body{margin:0;background:radial-gradient(circle at 50% 0,#4a3b7a,#0d0b1a 75%) fixed;color:#fff;font:17px/1.4 system-ui,sans-serif;text-align:center;min-height:100vh}
+h1{margin:8px;color:#ffe23f}
+#board{display:grid;grid-template:repeat(8,1fr)/repeat(8,1fr);width:min(96vw,calc(100vh - 230px),640px);min-width:300px;aspect-ratio:1;margin:10px auto;border:5px solid #000;container-type:inline-size;touch-action:manipulation}
+.f{background:#eed9b5;display:flex;align-items:center;justify-content:center;font-size:9.5cqw;line-height:1;cursor:pointer;user-select:none}
+.d{background:#a9754f}.sel{background:#ffe23f}.last{box-shadow:inset 0 0 0 4px #7ddc6a}.hit{box-shadow:inset 0 0 0 4px #ff4655}
+.to:after{content:"";position:absolute;width:2.6cqw;height:2.6cqw;border-radius:50%;background:#0006}.f{position:relative}
+.w{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000,0 2px 2px #000}.b{color:#111;text-shadow:0 0 2px #fff8}
+button,select{font:inherit;margin:4px;padding:8px 12px;border-radius:12px;border:2px solid #000;background:#ffe23f;color:#000;font-weight:700}
+[hidden]{display:none!important}
+</style>
+<a href="./spiele.html" style="color:#9cf">← Alle Spiele</a>
+<h1>♞ SCHACH</h1>
+<div id="menu"><button id="online">Online mit Freund</button><br><button id="cpu">Gegen Computer</button><button id="local">Zu zweit an einem Gerät</button></div>
+<div id="status"></div>
+<div id="board"></div>
+<div id="tools" hidden><label>Bauer wird zu <select id="promo"><option value="q">Dame</option><option value="r">Turm</option><option value="b">Läufer</option><option value="n">Springer</option></select></label><br><button id="share" hidden>Link teilen</button><button id="undo">Zug zurück</button><button id="again">Neues Spiel</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),room=location.hash.slice(1);
+const SYM={k:'♚',q:'♛',r:'♜',b:'♝',n:'♞',p:'♟'},VAL={p:1,n:3,b:3.2,r:5,q:9,k:0};
+let game,mode,my='w',sel,last,conn,peer,started=false;
+function draw(){
+ const b=$('board');b.innerHTML='';
+ const moves=sel?game.moves({square:sel,verbose:true}):[];
+ for(let i=0;i<64;i++){
+  const n=my==='b'&&mode==='online'?63-i:i,sq='abcdefgh'[n%8]+(8-(n>>3)),p=game.get(sq),d=document.createElement('div');
+  d.className='f'+(((n%8)+(n>>3))%2?' d':'')+(sq===sel?' sel':'')+(last&&(last.from===sq||last.to===sq)?' last':'')+(moves.some(m=>m.to===sq)?(p?' hit':' to'):'');
+  if(p){const s=document.createElement('span');s.className=p.color;s.textContent=SYM[p.type]+'\uFE0E';d.append(s)}
+  d.onclick=()=>tap(sq);b.append(d);
+ }
+ const who=game.turn()==='w'?'Weiß':'Schwarz';
+ $('status').textContent=game.in_checkmate()?`Schachmatt! ${who==='Weiß'?'Schwarz':'Weiß'} gewinnt.`:game.game_over()?'Remis!':(mode==='online'&&!started?'Warte auf deinen Freund. Teile den Link.':`${who} ist am Zug${game.in_check()?' (Schach!)':''}${mode==='online'?game.turn()===my?', also du':'':''}`);
+}
+function tap(sq){
+ if(game.game_over()||(mode!=='local'&&game.turn()!==my)||(mode==='online'&&!started))return;
+ if(sel&&game.moves({square:sel,verbose:true}).some(m=>m.to===sq)){
+  const m={from:sel,to:sq,promotion:$('promo').value};sel=null;play(m);
+  if(mode==='online')conn.send({move:m});
+  if(mode==='cpu'&&!game.game_over())setTimeout(computer,350);
+  return;
+ }
+ sel=game.get(sq)?.color===game.turn()?sq:null;draw();
+}
+function play(m){const done=game.move(m);if(done){last=done;draw()}}
+// einfacher Computer: schaut zwei Halbzüge voraus
+const score=()=>game.board().flat().reduce((a,p)=>a+(p?(p.color==='b'?1:-1)*VAL[p.type]:0),0);
+function search(depth,alpha,beta,max){
+ if(game.in_checkmate())return max?-999-depth:999+depth;
+ if(game.in_draw())return 0;
+ if(!depth)return score();
+ let best=max?-1e9:1e9;
+ for(const m of game.moves()){
+  game.move(m);const v=search(depth-1,alpha,beta,!max);game.undo();
+  if(max){best=Math.max(best,v);alpha=Math.max(alpha,v)}else{best=Math.min(best,v);beta=Math.min(beta,v)}
+  if(beta<=alpha)break;
+ }
+ return best;
+}
+function computer(){
+ if(mode!=='cpu'||game.turn()!=='b'||game.game_over())return;
+ let best=-1e9,pick;
+ for(const m of game.moves()){game.move(m);const v=search(2,-1e9,1e9,false)+Math.random()*.2;game.undo();if(v>best){best=v;pick=m}}
+ play(pick);
+}
+function begin(m){
+ if(!window.Chess)return alert('Schachregeln konnten nicht geladen werden. Seite neu laden.');
+ mode=m;game=new Chess();sel=last=null;$('menu').hidden=true;$('tools').hidden=false;$('undo').hidden=m==='online';$('share').hidden=m!=='online';draw();
+}
+function wire(){
+ conn.on('data',d=>{
+  if(d.move&&game.turn()!==my)play(d.move);
+  if(d.reset){game.reset();sel=last=null;draw()}
+ });
+ conn.on('close',()=>{started=false;conn=null;$('status').textContent='Dein Gegner hat das Spiel verlassen.'});
+}
+function online(){
+ begin('online');if(!game)return;$('status').textContent='Verbinde …';
+ peer=new Peer();
+ peer.on('error',e=>$('status').textContent='Verbindung fehlgeschlagen ('+e.type+'). Seite neu laden.');
+ peer.once('open',id=>{
+  if(room){my='b';conn=peer.connect(room);conn.on('open',()=>{started=true;draw()});wire();return}
+  history.replaceState(0,'','#'+id);draw();
+  peer.on('connection',c=>{
+   if(conn)return c.on('open',()=>c.close());
+   conn=c;wire();c.on('open',()=>{game.reset();last=null;started=true;draw()});
+  });
+ });
+}
+$('online').onclick=online;$('cpu').onclick=()=>begin('cpu');$('local').onclick=()=>begin('local');
+$('share').onclick=()=>navigator.share?navigator.share({url:location.href}).catch(()=>{}):navigator.clipboard.writeText(location.href);
+$('undo').onclick=()=>{game.undo();if(mode==='cpu'&&game.turn()!=='w')game.undo();sel=last=null;draw()};
+$('again').onclick=()=>{game.reset();sel=last=null;conn?.send({reset:1});draw()};
+if(room){$('cpu').hidden=$('local').hidden=true;$('online').textContent='Spiel beitreten'}
+</script>
+</html>
