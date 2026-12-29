@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wer bin ich?</title>
+<style>
+body{margin:0;min-height:100vh;color:#fff;font:18px/1.4 system-ui,sans-serif;background:radial-gradient(circle at 20% 0,#7b4dff,transparent 55%),radial-gradient(circle at 90% 20%,#ff4d8d,transparent 45%),#1b1464 fixed}
+main{max-width:560px;margin:auto;padding:16px;text-align:center}
+h1{font:clamp(44px,13vw,72px) Impact,"Arial Narrow",sans-serif;color:#ffe23f;text-shadow:5px 5px 0 #000;margin:10px 0}
+input,button{font:700 20px system-ui,sans-serif;box-sizing:border-box;width:100%;padding:14px;margin:8px 0;border:3px solid #000;border-radius:14px}
+button{background:#ffe23f;color:#000;box-shadow:0 6px 0 #000;cursor:pointer}
+button:disabled{opacity:.5}
+li{list-style:none;background:#fff;color:#000;border:3px solid #000;border-radius:14px;padding:12px;margin:10px 0}
+li b{display:block;font-size:28px;overflow-wrap:anywhere}
+ul{padding:0}
+[hidden]{display:none}
+a{color:#7ff6ff}
+</style>
+<main>
+<h1>WER BIN ICH?</h1>
+<section id="start">
+ <input id="name" maxlength="16" placeholder="Dein Name" aria-label="Dein Name">
+ <input id="code" maxlength="4" placeholder="Raumcode (zum Beitreten)" aria-label="Raumcode">
+ <button id="join">Beitreten</button>
+ <button id="create">Neue Runde erstellen</button>
+ <p><a href="./spiele.html">Zur Spielsammlung</a></p>
+</section>
+<section id="game" hidden>
+ <p id="room"></p>
+ <p id="info" role="status"></p>
+ <div id="write" hidden>
+  <input id="term" maxlength="40" aria-label="Begriff">
+  <button id="give">Begriff geben</button>
+ </div>
+ <ul id="list"></ul>
+ <button id="got" hidden>Ich hab’s erraten – meinen Begriff zeigen</button>
+ <button id="next" hidden>Weiter</button>
+</section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),PRE='fz11-werbinich-';
+let peer,conn,host=false,view;
+// Nur der Gastgeber kennt alle Begriffe
+const players={},conns={};let phase='lobby';
+
+function views(id){
+ const me=players[id],all=Object.entries(players);
+ const job=all.find(([,p])=>p.by===id&&!p.term);
+ return{phase,host:id==='host',job:phase==='write'&&job?{id:job[0],name:job[1].name}:null,
+  ready:phase==='lobby'?all.length>1:phase!=='write'||all.every(([,p])=>!p.by||p.term),
+  solved:me.solved,playing:!!me.by,
+  list:all.map(([k,p])=>({name:p.name,me:k===id,solved:p.solved,waiting:!p.by,
+   done:!!p.term,term:phase==='play'&&(k!==id||me.solved)?p.term:null}))};
+}
+function sync(){
+ for(const id in conns)if(players[id]&&conns[id].open)conns[id].send(views(id));
+ show(views('host'));
+}
+function newRound(){
+ const ids=Object.keys(players).sort(()=>Math.random()-.5);
+ if(ids.length<2)return;
+ // jeder schreibt für den Nächsten im Kreis, also nie für sich selbst
+ ids.forEach((id,i)=>Object.assign(players[ids[(i+1)%ids.length]],{by:id,term:'',solved:false}));
+ phase='write';
+}
+function act(id,m){
+ const p=players[id];
+ if(m.join!==undefined){if(!p)players[id]={name:String(m.join).slice(0,16)||'Gast'}}
+ else if(!p)return;
+ else if(m.term){const t=players[m.for];if(phase==='write'&&t&&t.by===id&&!t.term)t.term=String(m.term).trim().slice(0,40)}
+ else if(m.got){if(phase==='play'&&p.term)p.solved=true}
+ else if(m.next&&id==='host'){
+  if(phase==='write'){if(views(id).ready)phase='play'}else newRound();
+ }
+ sync();
+}
+function leave(id){
+ delete players[id];delete conns[id];
+ // Aufgaben der gegangenen Person übernimmt jemand anderes
+ for(const [k,p] of Object.entries(players))if(p.by===id)p.by=Object.keys(players).find(o=>o!==k);
+ if(Object.keys(players).length<2){phase='lobby';for(const p of Object.values(players))delete p.by}
+ sync();
+}
+const send=m=>host?act('host',m):conn&&conn.open&&conn.send(m);
+
+function show(v){
+ view=v;
+ $('write').hidden=!v.job;
+ if(v.job){$('term').placeholder='Begriff für '+v.job.name;if($('term').dataset.for!==v.job.id){$('term').value='';$('term').dataset.for=v.job.id}}
+ $('info').textContent=v.phase==='lobby'?'Warte auf Mitspieler. Der Ersteller drückt auf Weiter.'
+  :v.phase==='write'?(v.job?'Gib '+v.job.name+' einen Begriff!':'Warte, bis alle einen Begriff haben …')
+  :v.playing?'Stell Ja-Nein-Fragen und errate, wer du bist!':'Du spielst ab der nächsten Runde mit.';
+ $('list').replaceChildren(...v.list.map(p=>{
+  const li=document.createElement('li'),b=document.createElement('b');
+  li.textContent=p.name+(p.me?' (du)':'')+(p.solved?' ✅':'');
+  if(v.phase==='play'&&!p.waiting){b.textContent=p.term||'???';li.append(b)}
+  else if(v.phase==='write'&&!p.waiting)li.textContent+=p.done?' – hat einen Begriff':' – wartet noch';
+  return li;
+ }));
+ $('got').hidden=!(v.phase==='play'&&v.playing&&!v.solved);
+ $('next').hidden=!v.host;$('next').disabled=!v.ready;
+ $('next').textContent=v.phase==='play'?'Weiter: neue Runde':'Weiter';
+}
+function enter(code){
+ $('start').hidden=true;$('game').hidden=false;
+ $('room').innerHTML='Raumcode: <b></b>';$('room').querySelector('b').textContent=code;
+ location.hash=code;
+}
+function fail(text){alert(text);location.reload()}
+$('create').onclick=()=>{
+ const code=Math.random().toString(36).slice(2,6).toUpperCase().padEnd(4,'X');
+ $('create').disabled=true;host=true;
+ peer=new Peer(PRE+code);
+ peer.on('open',()=>{enter(code);act('host',{join:$('name').value||'Ersteller'})});
+ peer.on('connection',c=>{
+  c.on('data',m=>{conns[c.peer]=c;act(c.peer,m)});
+  c.on('close',()=>leave(c.peer));
+ });
+ peer.on('error',e=>{if(!Object.keys(players).length)fail('Verbindung fehlgeschlagen: '+e.type)});
+};
+$('join').onclick=()=>{
+ const code=$('code').value.trim().toUpperCase();
+ if(code.length!==4)return alert('Bitte den 4-stelligen Raumcode eingeben.');
+ $('join').disabled=true;
+ peer=new Peer();
+ peer.on('open',()=>{
+  conn=peer.connect(PRE+code,{reliable:true});
+  conn.on('open',()=>{enter(code);conn.send({join:$('name').value})});
+  conn.on('data',show);
+  conn.on('close',()=>fail('Der Ersteller hat die Runde verlassen.'));
+ });
+ peer.on('error',e=>fail(e.type==='peer-unavailable'?'Diesen Raum gibt es nicht.':'Verbindung fehlgeschlagen: '+e.type));
+};
+$('give').onclick=()=>{const t=$('term').value.trim();if(t&&view.job)send({term:t,for:view.job.id})};
+$('term').onkeydown=e=>{if(e.key==='Enter')$('give').click()};
+$('got').onclick=()=>send({got:1});
+$('next').onclick=()=>send({next:1});
+$('code').value=location.hash.slice(1);
+</script>
+</html>
