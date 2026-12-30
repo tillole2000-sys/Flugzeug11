@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jahresjagd</title>
+<style>
+body{font:18px/1.4 system-ui,sans-serif;max-width:640px;margin:auto;padding:16px;color:#fff;min-height:100vh;background:radial-gradient(circle at 20% 0,#7b4dff,transparent 55%),radial-gradient(circle at 90% 20%,#ff4d8d,transparent 45%),#1b1464}
+h1{text-align:center;color:#ffe23f;font:clamp(40px,11vw,68px) Impact,"Arial Narrow",sans-serif;text-shadow:4px 5px 0 #000;transform:rotate(-2deg);margin:12px 0}
+a{color:#7ff6ff}
+#setup,#game{background:#0005;border-radius:24px;padding:18px}
+button,input,textarea{font:inherit;padding:12px;border-radius:12px;border:3px solid #000;box-sizing:border-box}
+input,textarea{width:100%;margin-bottom:8px;background:#fff;color:#000}
+button{cursor:pointer;margin:6px 3px;background:#ffe23f;color:#000;font-weight:700;box-shadow:0 5px 0 #000}
+button:active{transform:translateY(4px);box-shadow:0 1px 0 #000}
+#start{width:100%;margin:8px 0;font-size:24px}
+#box{position:relative;height:152px;overflow:hidden;border-radius:12px}
+#cover{position:absolute;inset:0;background:#4b2a86;display:grid;place-items:center;font-size:2em}
+.card{display:inline-block;background:#fff;color:#000;border:3px solid #000;border-radius:10px;padding:10px;margin:4px;font-weight:bold}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<a href="./spiele.html">← Spielsammlung</a>
+<h1>🎵 Jahresjagd</h1>
+
+<p id="status"></p>
+<div id="setup">
+<div id="teamsbox">
+<p>Teams (mit Komma getrennt)</p>
+<input id="teams" value="Team 1, Team 2">
+</div>
+<div id="list">
+<p>Playlist laden (CSV-Datei)</p>
+<input type="file" id="csv" accept=".csv">
+<p>Songs, einer pro Zeile: <b>Spotify-Link Jahr Titel</b><br>
+<small>Beispiel: https://open.spotify.com/track/… 1999 Interpret - Titel</small></p>
+<textarea id="songs" rows="8"></textarea>
+</div>
+<button id="start">▶ Spiel starten</button>
+<button id="share">🌐 Online-Runde erstellen</button>
+<p id="err"></p>
+</div>
+
+<div id="game" hidden>
+<h2 id="turn"></h2>
+<div id="box"><div id="embed"></div><div id="cover">? ? ?</div></div>
+<button id="play">▶ / ⏸ Song</button>
+<button id="peek">Player zeigen (falls nichts spielt)</button>
+<p id="msg"></p>
+<div id="line"></div>
+<button id="next" hidden>Nächster Zug</button>
+<button id="share2">🔗 Link teilen</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const room = (location.hash.match(/^#raum=([\w-]+)/) || [])[1];
+let ctrl, api, peer, state, deck = [], song, uri, conns = [], host;
+
+window.onSpotifyIframeApiReady = a => { api = a; load(); };
+
+function load() {
+  if (!api || !uri) return;
+  if (ctrl) return ctrl.loadUri(uri);
+  if (load.busy) return;
+  load.busy = true;
+  api.createController($('embed'), { uri, height: 152 }, c => { ctrl = c; c.loadUri(uri); });
+}
+
+function parse() {
+  return $('songs').value.split('\n').map(l => {
+    const m = l.match(/track[\/:]([A-Za-z0-9]{22})\S*\s+((?:19|20)\d\d)\b\s*(.*)/);
+    return m && { uri: 'spotify:track:' + m[1], year: +m[2], title: m[3] };
+  }).filter(Boolean);
+}
+
+function rows(text) {
+  const out = [[]];
+  let cell = '', quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c !== '"') cell += c;
+      else if (text[i + 1] === '"') { cell += '"'; i++; }
+      else quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') { out.at(-1).push(cell); cell = ''; }
+    else if (c === '\n') { out.at(-1).push(cell.replace(/\r$/, '')); cell = ''; out.push([]); }
+    else cell += c;
+  }
+  out.at(-1).push(cell);
+  return out;
+}
+
+function fromCsv(text) {
+  const [head, ...data] = rows(text.replace(/^\uFEFF/, ''));
+  const col = re => head.findIndex(h => re.test(h.trim()));
+  const uri = col(/^(track uri|spotify uri)$/i), name = col(/^track name$/i);
+  const artist = col(/^artist name/i), date = col(/release date$/i);
+  if (uri < 0 || date < 0) return '';
+  return data.filter(r => /^spotify:track:/.test(r[uri]) && /^(19|20)\d\d/.test(r[date]))
+    .map(r => r[uri] + ' ' + r[date].slice(0, 4) + ' ' + (r[artist] || '') + ' - ' + (r[name] || ''))
+    .join('\n');
+}
+
+$('csv').onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const list = fromCsv(await file.text());
+  if (list) $('songs').value = list;
+  $('err').textContent = list ? list.split('\n').length + ' Songs geladen.' : 'In der Datei fehlen Song-Adressen oder Erscheinungsdaten.';
+};
+
+
+// ---- Gastgeber: verwaltet den Spielstand ----
+function send() {
+  conns.forEach(c => c.open && c.send(state));
+  render(state);
+}
+
+function turn() {
+  song = deck.pop();
+  state.uri = song.uri;
+  state.open = true;
+  state.msg = 'Song anhören, dann die richtige Stelle antippen (links = früher).';
+  send();
+}
+
+function act(a) {
+  if (!state || a.round !== state.round) return;
+  const team = state.teams[state.t];
+  if (a.type === 'guess' && state.open) {
+    const cards = team.cards, i = a.i;
+    if (!Number.isInteger(i) || i < 0 || i > cards.length) return;
+    const ok = (i === 0 || cards[i - 1].year <= song.year) &&
+               (i === cards.length || song.year <= cards[i].year);
+    if (ok) cards.splice(i, 0, song);
+    state.open = false;
+    state.msg = (ok ? '✅ Richtig! ' : '❌ Falsch. ') + song.year + ' ' + song.title;
+    if (cards.length >= 10) { state.over = true; state.msg += ' 🏆 ' + team.name + ' gewinnt!'; }
+    else if (!deck.length) { state.over = true; state.msg += ' Keine Songs mehr.'; }
+  } else if (a.type === 'next' && !state.open && !state.over) {
+    state.t = (state.t + 1) % state.teams.length;
+    state.round++;
+    return turn();
+  }
+  send();
+}
+
+function dispatch(a) {
+  a.round = state.round;
+  if (!room) act(a);
+  else if (host && host.open) host.send(a);
+}
+
+// ---- Anzeige für alle ----
+function render(s) {
+  state = s;
+  $('setup').hidden = true;
+  $('game').hidden = false;
+  if (uri !== s.uri) { uri = s.uri; $('cover').hidden = false; load(); }
+  if (!s.open) $('cover').hidden = true;
+  const team = s.teams[s.t];
+  $('turn').textContent = team.name + ' ist dran (' + team.cards.length + '/10)';
+  $('msg').textContent = s.msg;
+  $('next').hidden = s.open || s.over;
+  const line = $('line');
+  line.replaceChildren();
+  for (let i = 0; i <= team.cards.length; i++) {
+    if (s.open) {
+      const b = document.createElement('button');
+      b.textContent = 'hier';
+      b.onclick = () => dispatch({ type: 'guess', i });
+      line.append(b);
+    }
+    if (i < team.cards.length) {
+      const c = document.createElement('span');
+      c.className = 'card';
+      c.textContent = team.cards[i].year;
+      c.title = team.cards[i].title;
+      line.append(c);
+    }
+  }
+}
+
+$('start').onclick = () => {
+  deck = parse();
+  const names = $('teams').value.split(',').map(s => s.trim()).filter(Boolean);
+  if (!names.length || deck.length <= names.length) {
+    $('err').textContent = 'Du brauchst mehr gültige Songs als Teams (erkannt: ' + deck.length + ').';
+    return;
+  }
+  try { localStorage.setItem('jj-songs', $('songs').value); } catch (e) {}
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
+  state = { t: 0, round: 1, over: false, teams: names.map(name => ({ name, cards: [deck.pop()] })) };
+  turn();
+};
+
+async function shareLink() {
+  const url = location.href.split('#')[0] + '#raum=' + (room || peer.id);
+  try {
+    if (navigator.share) await navigator.share({ title: 'Jahresjagd', url });
+    else { await navigator.clipboard.writeText(url); $('status').textContent = '✅ Link kopiert: ' + url; }
+  } catch (e) {
+    if (e.name !== 'AbortError') prompt('Link kopieren:', url);
+  }
+}
+
+function fail() { $('status').textContent = '⚠️ Keine Verbindung. Ist die Runde noch offen? Dann lade die Seite neu.'; }
+
+$('share').onclick = $('share2').onclick = () => {
+  if (typeof Peer === 'undefined') return fail();
+  if (room || (peer && peer.open)) return shareLink();
+  if (peer) return;
+  $('status').textContent = 'Runde wird erstellt …';
+  peer = new Peer();
+  peer.on('error', () => { fail(); peer = null; });
+  peer.on('open', () => {
+    $('status').textContent = 'Runde offen. Tippe nochmal auf Teilen und lass diese Seite geöffnet.';
+    $('share').textContent = '🔗 Link teilen';
+  });
+  peer.on('connection', c => {
+    conns.push(c);
+    c.on('open', () => { $('status').textContent = '👥 Mitspieler verbunden: ' + conns.filter(x => x.open).length; if (state) c.send(state); });
+    c.on('data', act);
+    c.on('close', () => { conns = conns.filter(x => x !== c); });
+  });
+};
+
+$('play').onclick = () => ctrl && ctrl.togglePlay();
+$('peek').onclick = () => { $('cover').hidden = !$('cover').hidden; };
+$('next').onclick = () => dispatch({ type: 'next' });
+
+if (room) {
+  for (const id of ['teamsbox', 'list', 'start', 'share']) $(id).hidden = true;
+  $('status').textContent = 'Verbinde mit der Runde …';
+  if (typeof Peer === 'undefined') fail();
+  else {
+    peer = new Peer();
+    peer.on('error', fail);
+    peer.on('open', () => {
+      host = peer.connect(room, { reliable: true });
+      host.on('open', () => { $('status').textContent = '✅ Verbunden. Warte, bis der Gastgeber startet.'; });
+      host.on('data', render);
+      host.on('close', fail);
+    });
+  }
+} else {
+  try { $('songs').value = localStorage.getItem('jj-songs') || ''; } catch (e) {}
+}
+</script>
+<script src="https://open.spotify.com/embed/iframe-api/v1" async></script>
+</body>
+</html>
